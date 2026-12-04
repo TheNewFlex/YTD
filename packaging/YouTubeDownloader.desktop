@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=YouTube Downloader
+Exec=YouTubeDownloader
+Icon=youtubedownloader
+Categories=AudioVideo;Network;
+Terminal=false

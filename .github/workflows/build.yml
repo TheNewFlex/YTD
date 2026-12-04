@@ -1,0 +1,91 @@
+name: Build portable apps
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  schedule:
+    - cron: '0 5 * * 1'   # weekly rebuild: keeps the bundled yt-dlp fresh
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows, deno: x86_64-pc-windows-msvc }
+          - { os: macos-latest,   name: macos,   deno: aarch64-apple-darwin }
+          - { os: ubuntu-22.04,   name: linux,   deno: x86_64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Linux system libs
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libegl1 libgl1
+      - name: Python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Icon + Deno runtime
+        run: |
+          python tools/make_icon.py
+          python tools/fetch_deno.py ${{ matrix.deno }}
+
+      - name: Build (Windows)
+        if: matrix.name == 'windows'
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name YouTubeDownloader \
+            --icon assets/icon.ico --collect-all yt_dlp --collect-all yt_dlp_ejs \
+            --collect-all imageio_ffmpeg --add-data "bin/deno.exe;bin" app/main.py
+          mkdir out && cp dist/YouTubeDownloader.exe out/
+
+      - name: Build (macOS)
+        if: matrix.name == 'macos'
+        run: |
+          pyinstaller --noconfirm --windowed --name YouTubeDownloader \
+            --icon assets/icon.icns --collect-all yt_dlp --collect-all yt_dlp_ejs \
+            --collect-all imageio_ffmpeg --add-data "bin/deno:bin" app/main.py
+          codesign --force --deep -s - dist/YouTubeDownloader.app
+          mkdir out
+          hdiutil create -volname YouTubeDownloader -srcfolder dist/YouTubeDownloader.app \
+            -ov -format UDZO out/YouTubeDownloader.dmg
+
+      - name: Build (Linux AppImage)
+        if: matrix.name == 'linux'
+        run: |
+          pyinstaller --noconfirm --onedir --name YouTubeDownloader \
+            --collect-all yt_dlp --collect-all yt_dlp_ejs --collect-all imageio_ffmpeg \
+            --add-data "bin/deno:bin" \
+            --add-binary "/usr/lib/x86_64-linux-gnu/libxcb-cursor.so.0:." app/main.py
+          mkdir -p AppDir/usr/bin out
+          cp -r dist/YouTubeDownloader/* AppDir/usr/bin/
+          cp assets/icon.png AppDir/youtubedownloader.png
+          cp packaging/YouTubeDownloader.desktop AppDir/
+          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/YouTubeDownloader" "$@"\n' > AppDir/AppRun
+          chmod +x AppDir/AppRun
+          curl -L -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir out/YouTubeDownloader.AppImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YouTubeDownloader-${{ matrix.name }}
+          path: out/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with: { files: artifacts/* }

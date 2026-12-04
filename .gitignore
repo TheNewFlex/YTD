@@ -1,0 +1,9 @@
+build/
+dist/
+bin/
+assets/
+AppDir/
+out/
+__pycache__/
+*.spec
+YouTubeDownloader_data/
